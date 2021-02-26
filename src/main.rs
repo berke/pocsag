@@ -15,6 +15,25 @@ fn err<T>(u:&str)->Result<T,Box<dyn Error>> {
     Err(Box::new(std::io::Error::new(std::io::ErrorKind::Other,u)))
 }
 
+fn unhex(u:&str)->Result<Vec<u8>,Box<dyn Error>> {
+    let u : Vec<Option<u32>> = u.chars().map(|c| c.to_digit(16)).collect();
+    let m = u.len();
+    if m & 1 != 0 {
+	return err("Odd length for unhex");
+    }
+    let n = m / 2;
+    let mut v = Vec::with_capacity(m);
+    v.resize(n,0);
+    for j in 0..n {
+	if let (Some(x0),Some(x1)) = (u[2*j],u[2*j+1]) {
+	    v[j] = ((x0 as u8) << 4) | x1 as u8;
+	} else {
+	    return err("Invalid hexadecimal digit");
+	}
+    }
+    Ok(v)
+}
+
 impl Message {
     pub fn parse_from(u:&str)->Result<Self,Box<dyn Error>> {
 	let us : Vec<&str> = u.split('\t').collect();
@@ -25,7 +44,7 @@ impl Message {
 	let addr : u32 = us[1].parse()?;
 	let nibbles : usize = us[2].parse()?;
 	let count : usize = us[3].parse()?;
-	let data = vec![];
+	let data = unhex(us[4])?;
 	Ok(Self{
 	    func,
 	    addr,
