@@ -242,3 +242,8 @@ Traffic lights??
     - address: 18 bits
     - function: 2 bits
   - Data word: 20 bits of data
+
+- Sync word: 0x7cd215d8
+- Idle work: 0x7a89c197
+- ECC code: BCH(31,21)
+  - x^10 + x^9 + x^8 + x^6 + x^5 + x^3 + 1
