@@ -3,11 +3,12 @@ use std::io::{BufRead,BufReader};
 use std::path::Path;
 use std::error::Error;
 
+#[derive(Debug)]
 pub struct Message {
     pub func:u8,
     pub addr:u32,
-    pub nibbles:usize,
     pub count:usize,
+    pub nibbles:usize,
     pub data:Vec<u8>
 }
 
@@ -42,8 +43,8 @@ impl Message {
 	}
 	let func : u8 = us[0].parse()?;
 	let addr : u32 = us[1].parse()?;
-	let nibbles : usize = us[2].parse()?;
-	let count : usize = us[3].parse()?;
+	let count : usize = us[2].parse()?;
+	let nibbles : usize = us[3].parse()?;
 	let data = unhex(us[4])?;
 	Ok(Self{
 	    func,
@@ -79,9 +80,128 @@ impl Message {
     }
 }
 
+pub struct Histogram {
+    counts:Vec<usize>
+}
+
+impl Histogram {
+    pub fn new(m:usize)->Self {
+	let mut counts = Vec::with_capacity(m);
+	counts.resize(m,0);
+	Self{ counts }
+    }
+    pub fn add(&mut self,x:usize) {
+	self.counts[x] += 1;
+    }
+
+    pub fn print256(&self) {
+	let hc = &self.counts;
+
+	print!("  ");
+	for h in 0..15 {
+	    print!("       .{:X}",h);
+	}
+	println!("");
+	
+	for h in 0..15 {
+	    print!("{:X}.",h);
+	    for l in 0..15 {
+		let b = (h << 4) | l;
+		print!(" {:8}",hc[b]);
+	    }
+	    println!("");
+	}
+    }
+
+    pub fn print(&self) {
+	let hc = &self.counts;
+	for i in 0..hc.len() {
+	    if hc[i] != 0 {
+		println!(" {:8} {:8}",i,hc[i]);
+	    }
+	}
+    }
+}
+
+
+
 fn main()->Result<(),Box<dyn Error>> {
-    let msgs = Message::load("/home/berke/data/pocsag/messages.txt")?;
+    let msgs : Vec<Message> = Message::load("/home/berke/data/pocsag/messages.txt")?;
+
+    let filt = |msg:&Message|->bool {
+	//msg.nibbles == 10 && msg.addr == 25176
+	//msg.addr == 528389 //&& msg.nibbles == 155
+	msg.data.len() >= 5 &&
+	    msg.data[0] == 0xea &&
+	    msg.data[1] == 0x27 &&
+	    msg.data[2] == 0x0e &&
+	    msg.data[3] == 0xa2
+	    // msg.data[1] == 0x48 &&
+	    // msg.data[2] == 0x43 &&
+	    // msg.data[3] == 0x2b &&
+	    // msg.data[4] == 0x64
+    };
+    
+    let msgs : Vec<&Message> = msgs.iter().filter(|msg| filt(msg)).collect();
     let m = msgs.len();
     println!("Number of messages: {}",m);
+
+    // Histograms
+
+    let max_nibbles = msgs.iter().fold(0,|q,msg| q.max(msg.nibbles));
+    println!("Longest message: {} nibbles",max_nibbles);
+
+    println!("Messages:");
+    println!("---------");
+    let mut size_hist = Histogram::new(max_nibbles + 1);
+    let mut hist = Histogram::new(256);
+    let mut hist_m2 = vec![Histogram::new(256),Histogram::new(256)];
+    let mut hist_pos = Vec::new();
+    hist_pos.resize_with(8,|| Histogram::new(256));
+    for msg in msgs.iter() {
+	// println!("Message: {:?}",msg);
+	let mut i = 0;
+	size_hist.add(msg.nibbles);
+	for &b in msg.data.iter() {
+	    print!("{:08b}",b);
+	    let b = b as usize;
+	    hist.add(b);
+	    hist_m2[i % 2].add(b);
+	    if i < hist_pos.len() {
+		hist_pos[i].add(b);
+	    }
+	    i += 1;
+	}
+	println!("");
+    }
+    println!("");
+
+    println!("Size histogram (nibbles)");
+    println!("------------------------");
+    size_hist.print();
+    println!("");
+
+    println!("Byte histogram");
+    println!("--------------");
+    hist.print256();
+    println!("");
+
+    println!("Byte histogram (0 mod 2)");
+    println!("------------------------");
+    hist_m2[0].print256();
+    println!("");
+
+    println!("Byte histogram (1 mod 2)");
+    println!("------------------------");
+    hist_m2[1].print256();
+    println!("");
+
+    for j in 0..hist_pos.len() {
+	println!("Byte histogram (position {:3})",j);
+	println!("---------------------------");
+	hist_pos[j].print256();
+	println!("");
+    }
+
     Ok(())
 }

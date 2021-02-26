@@ -38,6 +38,12 @@ words carry information in groupd of 20 bits.
 
 Alphanumeric: Uses packed 7-bit ASCII.
 
+When we look at the bits, it's clear it's some kind of binary data, maybe controlling individual
+switches (indicators in a city? bus stop signs?).
+
+There are also some binary messages that are sent to a lot of different addresses, starting with
+~ea 27 0e a2~
+
 ** Fixed message type 1
    
 - Sent most often
