@@ -2,6 +2,7 @@ use std::fs::File;
 use std::io::{BufRead,BufReader};
 use std::path::Path;
 use std::error::Error;
+use std::collections::BTreeMap;
 
 #[derive(Debug)]
 pub struct Message {
@@ -123,19 +124,43 @@ impl Histogram {
     }
 }
 
+pub struct SparseHistogram {
+    counts:BTreeMap<usize,usize>
+}
+
+impl SparseHistogram {
+    pub fn new()->Self {
+	let counts = BTreeMap::new();
+	Self{ counts }
+    }
+
+    pub fn add(&mut self,x:usize) {
+	if let Some(c) = self.counts.get_mut(&x) {
+	    *c += 1;
+	} else {
+	    self.counts.insert(x,1);
+	}
+    }
+
+    pub fn print(&self) {
+	for (k,c) in self.counts.iter() {
+	    println!(" {:8} {:8}",k,c);
+	}
+    }
+}
 
 
 fn main()->Result<(),Box<dyn Error>> {
     let msgs : Vec<Message> = Message::load("/home/berke/data/pocsag/messages.txt")?;
 
     let filt = |msg:&Message|->bool {
-	//msg.nibbles == 10 && msg.addr == 25176
+	msg.addr == 25176 && msg.nibbles * 4 == 620
 	//msg.addr == 528389 //&& msg.nibbles == 155
-	msg.data.len() >= 5 &&
-	    msg.data[0] == 0xea &&
-	    msg.data[1] == 0x27 &&
-	    msg.data[2] == 0x0e &&
-	    msg.data[3] == 0xa2
+	// msg.data.len() >= 5 &&
+	//     msg.data[0] == 0xea &&
+	//     msg.data[1] == 0x27 &&
+	//     msg.data[2] == 0x0e &&
+	//     msg.data[3] == 0xa2
 	    // msg.data[1] == 0x48 &&
 	    // msg.data[2] == 0x43 &&
 	    // msg.data[3] == 0x2b &&
@@ -151,6 +176,8 @@ fn main()->Result<(),Box<dyn Error>> {
     let max_nibbles = msgs.iter().fold(0,|q,msg| q.max(msg.nibbles));
     println!("Longest message: {} nibbles",max_nibbles);
 
+    let mut addr_hist = SparseHistogram::new();
+
     println!("Messages:");
     println!("---------");
     let mut size_hist = Histogram::new(max_nibbles + 1);
@@ -162,6 +189,11 @@ fn main()->Result<(),Box<dyn Error>> {
 	// println!("Message: {:?}",msg);
 	let mut i = 0;
 	size_hist.add(msg.nibbles);
+	addr_hist.add(msg.addr as usize);
+
+	let pop = msg.data.iter().fold(0,|n,b| n + b.count_ones());
+
+	print!("{:05} {:1} {:04} {:04} ",msg.addr,msg.func,pop,4*msg.nibbles);
 	for &b in msg.data.iter() {
 	    print!("{:08b}",b);
 	    let b = b as usize;
@@ -174,6 +206,11 @@ fn main()->Result<(),Box<dyn Error>> {
 	}
 	println!("");
     }
+    println!("");
+
+    println!("Address histogram");
+    println!("-----------------");
+    addr_hist.print();
     println!("");
 
     println!("Size histogram (nibbles)");
