@@ -2,7 +2,7 @@
 graphics_toolkit("gnuplot");
 
 ## Set sampling rate [Hz]
-f_S=48000;
+f_S=32768;
 
 ## Set duration of simulated signal [s]
 duration=5.0;
@@ -14,16 +14,19 @@ m=floor(f_S*duration);
 time=(0:m-1)'/f_S;
 
 ## Define the frequency for the local oscillator [Hz]
-fc=1100;
+fc=1024;
+
+## Compute the circular shift that is equivalent to multiplying by exp(i*2*pi*fc)
+sh=floor(n*fc/f_S);
 
 ## Transmission carriers [Hz]
-fs=[440 800 1200 1250 1500 2000 2400];
+fs=[1111]; # 1200 1250 1500 2000 2400];
 
 ## Bandwidth for low-pass filter
 bw=300;
 
 ## Compute simulated baseband signal
-x=sum(0.01*cos(2*pi*time*fs),2);
+x=sum(0.3*cos(2*pi*time*fs),2);
 
 ## Save as a WAV file
 audiowrite("/tmp/test.wav",x,f_S);
@@ -38,13 +41,15 @@ p=floor(m/n);
 x2=x.*exp(2*I*pi*time*fc);
 
 ## Reshape the input into p columns of size n.  Each column is a block
-y=reshape(x2(1:p*n),[n,p]);
+y=reshape(x(1:p*n),[n,p]);
+y2=reshape(x2(1:p*n),[n,p]);
 
 ## Compute the FFT frequencies [Hz]
 fqs=[0:n/2 n/2-1:-1:1]*f_S/n;
 
 ## Perform independent FFTs on the columns
-yf=fft(y);
+yf=shift(fft(y),sh);
+y2f=fft(y2);
 
 ## Define a boxcar filter with zero coefficients except for
 ## frequencies below the bandwidth
@@ -66,8 +71,11 @@ audiowrite("/tmp/test2.wav",real(z0),f_S);
 ## into blocks (columns) of size 2*n
 yx=[zeros(n/2,p);y;zeros(n/2,p)];
 
-## Perform size 2*n FFTs on the columns
-yxf=fft(yx);
+## Compute the required shift for size 2*n FFTs
+shx=floor(2*n*fc/f_S);
+
+## Perform size 2*n FFTs on the columns and shift
+yxf=shift(fft(yx),shx);
 
 ## Compute the FFT frequencies for the new block size of 2*n
 fqsx=[0:n n-1:-1:1]*f_S/(2*n);
