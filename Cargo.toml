@@ -5,6 +5,7 @@ authors = ["Berke DURAK <bd@exhrd.fr>"]
 edition = "2018"
 
 [dependencies]
+chrono = { version = "^0.4" }
 
 [[bin]]
 name = "test_bch"

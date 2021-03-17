@@ -3,12 +3,13 @@ use std::io::{BufRead,BufReader};
 use std::path::Path;
 use std::error::Error;
 use std::collections::BTreeMap;
+use chrono::{Utc,TimeZone,NaiveDateTime,DateTime};
 
 #[derive(Debug)]
 pub struct Message {
     pub func:u8,
     pub addr:u32,
-    pub count:usize,
+    pub time:f64,
     pub nibbles:usize,
     pub data:Vec<u8>
 }
@@ -39,19 +40,25 @@ fn unhex(u:&str)->Result<Vec<u8>,Box<dyn Error>> {
 impl Message {
     pub fn parse_from(u:&str)->Result<Self,Box<dyn Error>> {
 	let us : Vec<&str> = u.split('\t').collect();
-	if us.len() != 5 {
+	let c = us.len();
+	if c != 4 && c != 5 {
 	    return err(&format!("Invalid number {} of columns",us.len()));
 	}
 	let func : u8 = us[0].parse()?;
 	let addr : u32 = us[1].parse()?;
-	let count : usize = us[2].parse()?;
+	let time : f64 = us[2].parse()?;
 	let nibbles : usize = us[3].parse()?;
-	let data = unhex(us[4])?;
+	let data =
+	    if c == 4 {
+		vec![]
+	    } else {
+		unhex(us[4])?
+	    };
 	Ok(Self{
 	    func,
 	    addr,
+	    time,
 	    nibbles,
-	    count,
 	    data
 	})
     }
@@ -151,7 +158,7 @@ impl SparseHistogram {
 
 
 fn main()->Result<(),Box<dyn Error>> {
-    let msgs : Vec<Message> = Message::load("/home/berke/data/pocsag/messages.txt")?;
+    let msgs : Vec<Message> = Message::load("/home/berke/data/sql-pocsag/poc.dat")?;
 
     let filt = |msg:&Message|->bool {
 	msg.addr == 25176 && msg.nibbles * 4 == 620
@@ -192,10 +199,22 @@ fn main()->Result<(),Box<dyn Error>> {
 	addr_hist.add(msg.addr as usize);
 
 	let pop = msg.data.iter().fold(0,|n,b| n + b.count_ones());
-
-	print!("{:05} {:1} {:04} {:04} ",msg.addr,msg.func,pop,4*msg.nibbles);
+	let ts = Utc.timestamp(msg.time.floor() as i64,
+				(msg.time.fract() * 1e9 + 0.5).floor() as u32);
+	print!("{:14} {:07} {:1} {:04} {:04} ",
+	       ts.format("%Y-%m-%d %H:%M:%S"),
+	       msg.addr,msg.func,pop,4*msg.nibbles);
 	for &b in msg.data.iter() {
-	    print!("{:08b}",b);
+	    let mut x = b;
+	    for j in 0..8 {
+		print!("{}",
+		       if x & 0x80 != 0 {
+			   "#"
+		       } else {
+			   " "
+		       });
+		x = x.rotate_left(1);
+	    }
 	    let b = b as usize;
 	    hist.add(b);
 	    hist_m2[i % 2].add(b);
