@@ -1,19 +1,10 @@
-mod math;
-
 use std::fs::File;
-use std::io::{Read,BufRead,BufReader,Write,BufWriter};
+use std::io::{Read,BufReader,Write,BufWriter};
 use std::path::Path;
 use std::error::Error;
-use std::collections::BTreeMap;
-use chrono::{Utc,TimeZone,NaiveDateTime,DateTime};
-use log::{trace,info,warn,error};
 use clap::{Arg,App};
 use dft::{Operation,Plan,c32};
-use num_complex::Complex;
-use ndarray::{s,Array1,ArrayView1,Array2};
 use num_traits::identities::Zero;
-use rand::prelude::*;
-use math::*;
 
 fn err<T>(u:&str)->Result<T,Box<dyn Error>> {
     Err(Box::new(std::io::Error::new(std::io::ErrorKind::Other,u)))
@@ -35,53 +26,16 @@ impl ChunkIterator {
 
     pub fn next(&mut self)->Result<bool,Box<dyn Error>> {
 	match self.buf.read_exact(&mut self.x) {
-	    Err(e @ std::io::Error{ .. }) => {
+	    Err(e) => {
 		if e.kind() == std::io::ErrorKind::UnexpectedEof {
 		    return Ok(false);
 		} else {
 		    return Err(Box::new(e))
 		}
 	    },
-	    Err(e) => return Err(Box::new(e)),
 	    _ => ()
 	}
 	Ok(true)
-    }
-}
-
-struct RealSink {
-    buf:BufWriter<File>,
-    gain:f32,
-    decimate:usize,
-    index:usize,
-    accu:f32,
-    prev:f32
-}
-
-impl RealSink {
-    pub fn new<P:AsRef<Path>>(path:P,gain:f32,decimate:usize)->Result<Self,Box<dyn Error>> {
-	let fd = File::create(path)?;
-	let buf = BufWriter::new(fd);
-	Ok(Self{ buf,gain,decimate,index:0,prev:0.0,accu:0.0 })
-    }
-
-    pub fn write(&mut self,xs:&[c32])->Result<(),Box<dyn Error>> {
-	let m = xs.len();
-	let pi = std::f32::consts::PI;
-	for i in 0..m {
-	    let x = xs[i].arg();
-	    let y = (x - self.prev).rem_euclid(pi) - pi/2.0;
-	    self.accu += y;
-	    self.prev = x;
-	    if (i + 1 + self.index) % self.decimate == 0 {
-		let y = (self.gain * self.accu).max(-32768.0).min(32767.0) as i16;
-		let yb = y.to_le_bytes();
-		self.buf.write(&yb)?;
-		self.accu = 0.0;
-	    }
-	}
-	self.index = (self.index + m).rem_euclid(self.decimate);
-	Ok(())
     }
 }
 
@@ -148,13 +102,12 @@ impl Sink for FileSink {
 
 struct FMDemod<S:Sink> {
     sink:S,
-    index:usize,
     prev:f32
 }
 
 impl<S:Sink> FMDemod<S> {
     pub fn new(sink:S)->Self {
-	Self{ sink,index:0,prev:0.0 }
+	Self{ sink,prev:0.0 }
     }
 }
 
@@ -167,7 +120,7 @@ where S:Sink<Item=f32> {
 	let a = x.arg();
 	let y = (a - self.prev).rem_euclid(pi) - pi/2.0;
 	self.prev = a;
-	self.sink.write(&a);
+	self.sink.write(&y);
     }
 }
 
@@ -196,9 +149,6 @@ where S:Sink<Item=i16> {
 // 466.025e6 466.050e6 466.075e6 466.175e6 466.20625e6 466.23125e6
 
 fn main()->Result<(),Box<dyn Error>> {
-    simple_logger::SimpleLogger::new().init()?;
-    let _ = hdf5::silence_errors();
-
     let args = App::new("receiver")
 	.arg(Arg::with_name("input").short("i").value_name("PATH").help("IQ file to analyze").required(true))
 	.arg(Arg::with_name("output").short("o").value_name("PATH").help("Base for output paths").required(true))
@@ -221,13 +171,13 @@ fn main()->Result<(),Box<dyn Error>> {
     let out_fn = args.value_of("output").unwrap();
 
     let n = 8192;
-    info!("FFT block size: {}",n);
+    println!("FFT block size: {}",n);
 
     let deviation = 9e3;
-    info!("FSK deviation: {} Hz",deviation);
+    println!("FSK deviation: {} Hz",deviation);
 
     let delta_f = f_sam/n as f64;
-    info!("FFT channel spacing: {} Hz",delta_f);
+    println!("FFT channel spacing: {} Hz",delta_f);
 
     let shifts : Vec<isize> = f_chans.iter()
 	.map(|f_chan| {
@@ -258,10 +208,10 @@ fn main()->Result<(),Box<dyn Error>> {
     let mut chan_out = Vec::new();
     let mut remainders = Vec::new();
     for c in 0..n_chan {
-	info!("Channel {:2}:",c);
+	println!("Channel {:2}:",c);
 	let path = format!("{}-{:03}.raw",out_fn,c);
-	info!("  Output path: {}",path);
-	info!("  Gain: {}",gain);
+	println!("  Output path: {}",path);
+	println!("  Gain: {}",gain);
 
 	//let sink = RealSink::new(&format!("{}-{:03}.raw",out_fn,c),gain,decimate)?;
 	//let sink = RealSink::new(out_fn,gain,decimate)?;
@@ -272,26 +222,29 @@ fn main()->Result<(),Box<dyn Error>> {
 	let demod = FMDemod::new(decim);
 	chan_out.push(demod);
 
-	let r = Array1::zeros(n);
+	let mut r = Vec::with_capacity(n);
+	r.resize(n,c32::zero()); // Array1::zeros(n);
 	remainders.push(r);
 
 	let sh = shifts[c];
-	info!("  Shift: {}",sh);
+	println!("  Shift: {}",sh);
 
-	info!("  FFT channels:");
-	for j in 0..n {
-	    if fq(j) <= bw {
-		let k = (j as isize + sh).rem_euclid(n as isize) as usize;
-		info!("    {:4} {:4} {} {}",j,k,fq(j),fq(k));
-	    }
-	}
+	// println!("  FFT channels:");
+	// for j in 0..n {
+	//     if fq(j) <= bw {
+	// 	let k = (j as isize + sh).rem_euclid(n as isize) as usize;
+	// 	println!("    {:4} {:4} {} {}",j,k,fq(j),fq(k));
+	//     }
+	// }
     }
     
     let mut chunks = ChunkIterator::new(in_fn,n)?;
     let plan = Plan::new(Operation::Forward,n);
     let iplan = Plan::new(Operation::Inverse,n);
-    let mut x = Array1::zeros(n);
-    let mut xf = Array1::zeros(n);
+    let mut x = Vec::with_capacity(n);
+    x.resize(n,c32::zero());
+    let mut xf = Vec::with_capacity(n);
+    xf.resize(n,c32::zero());
 
     let n4 = n/4;
     let n2 = n/2;
@@ -306,7 +259,7 @@ fn main()->Result<(),Box<dyn Error>> {
 	for j in 0..n4 {
 	    x[n4 + n2 + j] = c32::zero();
 	}
-	let xs = x.as_slice_mut().unwrap();
+	let xs = &mut x;
 	dft::transform(xs,&plan);
 
 	for c in 0..n_chan {
@@ -319,10 +272,10 @@ fn main()->Result<(),Box<dyn Error>> {
 		    xf[j] = c32::zero();
 		}
 	    }
-	    let xfs = xf.as_slice_mut().unwrap();
+	    let xfs = &mut xf;
 	    dft::transform(xfs,&iplan);
 
-	    let rem = remainders[c].as_slice_mut().unwrap();
+	    let rem = &mut remainders[c];
 	    for j in 0..n4 {
 		rem[n4 + j] += xfs[j];
 	    }
