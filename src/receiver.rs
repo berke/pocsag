@@ -128,12 +128,12 @@ impl Sink for FileSink {
 
 struct FMDemod<S:Sink> {
     sink:S,
-    prev:f32
+    prev:c32
 }
 
 impl<S:Sink> FMDemod<S> {
     pub fn new(sink:S)->Self {
-	Self{ sink,prev:0.0 }
+	Self{ sink,prev:c32::zero() }
     }
 }
 
@@ -141,11 +141,13 @@ impl<S> Sink for FMDemod<S>
 where S:Sink<Item=f32> {
     type Item = c32;
 
+    // Op /\ pq
+    // (ax+by)/\(cx+dy) = adz-bcz
     fn write(&mut self,x:&c32) {
-	let pi = std::f32::consts::PI;
-	let a = x.arg();
-	let y = (a - self.prev).rem_euclid(pi) - pi/2.0;
-	self.prev = a;
+	let op = *x;
+	let pq = op - self.prev;
+	let y = op.re*pq.im - op.im*pq.re;
+	self.prev = op;
 	self.sink.write(&y);
     }
 }
@@ -230,9 +232,9 @@ fn main()->Result<(),Box<dyn Error>> {
 	}
     };
 
-    let p4 = 64;
-    let p2 = 128;
-    let p = 256;
+    let p = 512;
+    let p2 = p/2;
+    let p4 = p/4;
 
     let f_out : f64 = 22015.0;
     // let decimate = 4;
