@@ -85,6 +85,114 @@ impl RealSink {
     }
 }
 
+trait Source {
+    type Item;
+    fn read(&mut self)->Self::Item;
+}
+
+trait Sink {
+    type Item;
+    fn write(&mut self,x:&Self::Item);
+    fn write_many(&mut self,xs:&[Self::Item]) {
+	for x in xs.iter() {
+	    self.write(x);
+	}
+    }
+}
+
+struct Decimator<S> {
+    sink:S,
+    m:usize,
+    i:usize
+}
+
+impl<S> Decimator<S>
+where S:Sink {
+    fn new(sink:S,m:usize)->Self {
+	Self{ sink,m,i:0 }
+    }
+}
+
+impl<S> Sink for Decimator<S>
+where S:Sink {
+    type Item = S::Item;
+    fn write(&mut self,x:&Self::Item) {
+	self.i += 1;
+	if self.i == self.m {
+	    self.i = 0;
+	    self.sink.write(x);
+	}
+    }
+}
+
+struct FileSink {
+    buf:BufWriter<File>
+}
+
+impl FileSink {
+    pub fn new<P:AsRef<Path>>(path:P)->Result<Self,Box<dyn Error>> {
+	let fd = File::create(path)?;
+	let buf = BufWriter::new(fd);
+	Ok(Self{ buf })
+    }
+}
+
+impl Sink for FileSink {
+    type Item = i16;
+
+    fn write(&mut self,x:&i16) {
+	let xb = x.to_le_bytes();
+	self.buf.write(&xb).expect("Write error");
+    }
+}
+
+struct FMDemod<S:Sink> {
+    sink:S,
+    index:usize,
+    prev:f32
+}
+
+impl<S:Sink> FMDemod<S> {
+    pub fn new(sink:S)->Self {
+	Self{ sink,index:0,prev:0.0 }
+    }
+}
+
+impl<S> Sink for FMDemod<S>
+where S:Sink<Item=f32> {
+    type Item = c32;
+
+    fn write(&mut self,x:&c32) {
+	let pi = std::f32::consts::PI;
+	let a = x.arg();
+	let y = (a - self.prev).rem_euclid(pi) - pi/2.0;
+	self.prev = a;
+	self.sink.write(&a);
+    }
+}
+
+struct F32ToI16Le<S:Sink> {
+    sink:S,
+    gain:f32
+}
+
+impl<S> F32ToI16Le<S>
+where S:Sink<Item=i16> {
+    pub fn new(sink:S,gain:f32)->Self {
+	Self{ sink,gain }
+    }
+}
+
+impl<S> Sink for F32ToI16Le<S>
+where S:Sink<Item=i16> {
+    type Item = f32;
+
+    fn write(&mut self,x:&f32) {
+	let y = (self.gain * x).max(-32768.0).min(32767.0).floor() as i16;
+	self.sink.write(&y);
+    }
+}
+
 // 466.025e6 466.050e6 466.075e6 466.175e6 466.20625e6 466.23125e6
 
 fn main()->Result<(),Box<dyn Error>> {
@@ -156,8 +264,13 @@ fn main()->Result<(),Box<dyn Error>> {
 	info!("  Gain: {}",gain);
 
 	//let sink = RealSink::new(&format!("{}-{:03}.raw",out_fn,c),gain,decimate)?;
-	let sink = RealSink::new(out_fn,gain,decimate)?;
-	chan_out.push(sink);
+	//let sink = RealSink::new(out_fn,gain,decimate)?;
+
+	let file = FileSink::new(out_fn)?;
+	let conv = F32ToI16Le::new(file,gain);
+	let decim = Decimator::new(conv,decimate);
+	let demod = FMDemod::new(decim);
+	chan_out.push(demod);
 
 	let r = Array1::zeros(n);
 	remainders.push(r);
@@ -213,7 +326,7 @@ fn main()->Result<(),Box<dyn Error>> {
 	    for j in 0..n4 {
 		rem[n4 + j] += xfs[j];
 	    }
-	    chan_out[c].write(&rem[0..n2])?;
+	    chan_out[c].write_many(&rem[0..n2]);
 
 	    for j in 0..n4 {
 		rem[j] = xfs[n4 + j] + rem[n4 + n2 + j];
