@@ -16,6 +16,9 @@ time=(0:m-1)'/f_S;
 ## Define the frequency for the local oscillator [Hz]
 fc=1024;
 
+## Define the FFT size n
+n=4096;
+
 ## Compute the circular shift that is equivalent to multiplying by exp(i*2*pi*fc)
 sh=floor(n*fc/f_S);
 
@@ -30,9 +33,6 @@ x=sum(0.3*cos(2*pi*time*fs),2);
 
 ## Save as a WAV file
 audiowrite("/tmp/test.wav",x,f_S);
-
-## Define the FFT size n
-n=4096;
 
 ## Compute the number p of blocks
 p=floor(m/n);
