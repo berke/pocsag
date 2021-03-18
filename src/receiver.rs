@@ -54,7 +54,7 @@ struct RealSink {
     gain:f32,
     decimate:usize,
     index:usize,
-    accu:c32,
+    accu:f32,
     prev:f32
 }
 
@@ -62,25 +62,23 @@ impl RealSink {
     pub fn new<P:AsRef<Path>>(path:P,gain:f32,decimate:usize)->Result<Self,Box<dyn Error>> {
 	let fd = File::create(path)?;
 	let buf = BufWriter::new(fd);
-	Ok(Self{ buf,gain,decimate,index:0,prev:0.0,accu:c32::zero() })
+	Ok(Self{ buf,gain,decimate,index:0,prev:0.0,accu:0.0 })
     }
 
     pub fn write(&mut self,xs:&[c32])->Result<(),Box<dyn Error>> {
 	let m = xs.len();
-	let md = 2.0*std::f32::consts::PI;
+	let pi = std::f32::consts::PI;
 	for i in 0..m {
-	    self.accu += xs[i];
+	    let x = xs[i].arg();
+	    let y = (x - self.prev).rem_euclid(pi) - pi/2.0;
+	    self.accu += y;
+	    self.prev = x;
 	    if (i + self.index) % self.decimate == 0 {
-		let x = self.accu.arg(); // / (2.0*std::f32::consts::PI) + 0.5;
-		let y = self.gain * ((x - self.prev).rem_euclid(md) - md/2.0);
-		self.prev = x;
-
-		// let y = (x.re * self.gain).max(-32768.0).min(32767.0) as i16;
+		let y = (self.gain * self.accu).max(-32768.0).min(32767.0) as i16;
 		let yb = y.to_le_bytes();
 		self.buf.write(&yb)?;
-		self.accu = c32::zero();
+		self.accu = 0.0;
 	    }
-	    // i += self.decimate;
 	}
 	self.index = (self.index + m).rem_euclid(self.decimate);
 	Ok(())
@@ -155,6 +153,7 @@ fn main()->Result<(),Box<dyn Error>> {
 	info!("Channel {:2}:",c);
 	let path = format!("{}-{:03}.raw",out_fn,c);
 	info!("  Output path: {}",path);
+	info!("  Gain: {}",gain);
 
 	//let sink = RealSink::new(&format!("{}-{:03}.raw",out_fn,c),gain,decimate)?;
 	let sink = RealSink::new(out_fn,gain,decimate)?;
