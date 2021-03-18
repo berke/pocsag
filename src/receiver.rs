@@ -204,7 +204,11 @@ fn main()->Result<(),Box<dyn Error>> {
 	}
     };
 
-    let decimate = 128;
+    let p4 = 64;
+    let p2 = 128;
+    let p = 256;
+
+    let decimate = 4;
     let mut chan_out = Vec::new();
     let mut remainders = Vec::new();
     for c in 0..n_chan {
@@ -223,15 +227,19 @@ fn main()->Result<(),Box<dyn Error>> {
 	chan_out.push(demod);
 
 	let mut r = Vec::with_capacity(n);
-	r.resize(n,c32::zero()); // Array1::zeros(n);
+	r.resize(p,c32::zero()); // Array1::zeros(n);
 	remainders.push(r);
 
 	let sh = shifts[c];
 	println!("  Shift: {}",sh);
 
-	// println!("  FFT channels:");
-	// for j in 0..n {
-	//     if fq(j) <= bw {
+	let mut cnt = 0;
+	for j in 0..n {
+	    if fq(j) <= bw {
+		cnt += 1;
+	    }
+	}
+	println!("  FFT channels used: {}",cnt);
 	// 	let k = (j as isize + sh).rem_euclid(n as isize) as usize;
 	// 	println!("    {:4} {:4} {} {}",j,k,fq(j),fq(k));
 	//     }
@@ -240,14 +248,16 @@ fn main()->Result<(),Box<dyn Error>> {
     
     let mut chunks = ChunkIterator::new(in_fn,n)?;
     let plan = Plan::new(Operation::Forward,n);
-    let iplan = Plan::new(Operation::Inverse,n);
+    let iplan = Plan::new(Operation::Inverse,p);
     let mut x = Vec::with_capacity(n);
     x.resize(n,c32::zero());
-    let mut xf = Vec::with_capacity(n);
-    xf.resize(n,c32::zero());
+    let mut xf = Vec::with_capacity(p);
+    xf.resize(p,c32::zero());
 
     let n4 = n/4;
     let n2 = n/2;
+
+    let nbw = (bw / delta_f).ceil() as usize;
 
     while chunks.next()? {
 	for j in 0..n4 {
@@ -259,33 +269,42 @@ fn main()->Result<(),Box<dyn Error>> {
 	for j in 0..n4 {
 	    x[n4 + n2 + j] = c32::zero();
 	}
-	let xs = &mut x;
-	dft::transform(xs,&plan);
+	dft::transform(&mut x,&plan);
+
+	// Mapping
+	// ---------------------
+	// 0..p/2       0..p/2
+	// p/2..p       n-p/2..n              p/2 => n-p/2 = j-p+n
+
+
+	let p2n = |j| if j < p/2 { j } else { j + n - p };
 
 	for c in 0..n_chan {
 	    let sh = shifts[c];
-	    for j in 0..n {
-		if fq(j) <= bw {
-		    let k = (j as isize + sh).rem_euclid(n as isize) as usize;
-		    xf[j] = xs[k];
+
+	    for jp in 0..p {
+		let jn = p2n(jp);
+		if jp < nbw || p-nbw < jp {
+		    let kn = (jn as isize + sh).rem_euclid(n as isize) as usize;
+		    xf[jp] = x[kn];
 		} else {
-		    xf[j] = c32::zero();
+		    xf[jp] = c32::zero();
 		}
 	    }
-	    let xfs = &mut xf;
-	    dft::transform(xfs,&iplan);
+
+	    dft::transform(&mut xf,&iplan);
 
 	    let rem = &mut remainders[c];
-	    for j in 0..n4 {
-		rem[n4 + j] += xfs[j];
+	    for j in 0..p4 {
+		rem[p4 + j] += xf[j];
 	    }
-	    chan_out[c].write_many(&rem[0..n2]);
+	    chan_out[c].write_many(&rem[0..p2]);
 
-	    for j in 0..n4 {
-		rem[j] = xfs[n4 + j] + rem[n4 + n2 + j];
+	    for j in 0..p4 {
+		rem[j] = xf[p4 + j] + rem[p4 + p2 + j];
 	    }
-	    for j in 0..n4 { // XXX
-		rem[n4 + j] = xfs[n2 + j];
+	    for j in 0..p4 { // XXX
+		rem[p4 + j] = xf[p2 + j];
 	    }
 	}
     }
