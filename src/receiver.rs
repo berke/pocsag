@@ -54,6 +54,32 @@ trait Sink {
     }
 }
 
+struct FractionalDecimator<S> {
+    sink:S,
+    p:usize,
+    q:usize,
+    e:usize
+}
+
+impl <S> FractionalDecimator<S>
+where S:Sink {
+    fn new(sink:S,p:usize,q:usize)->Self {
+	Self{ sink,p,q,e:0 }
+    }
+}
+
+impl<S> Sink for FractionalDecimator<S>
+where S:Sink {
+    type Item = S::Item;
+    fn write(&mut self,x:&Self::Item) {
+	self.e += self.p;
+	if self.e >= self.q {
+	    self.e -= self.q;
+	    self.sink.write(x);
+	}
+    }
+}
+
 struct Decimator<S> {
     sink:S,
     m:usize,
@@ -208,7 +234,8 @@ fn main()->Result<(),Box<dyn Error>> {
     let p2 = 128;
     let p = 256;
 
-    let decimate = 4;
+    let f_out : f64 = 22015.0;
+    // let decimate = 4;
     let mut chan_out = Vec::new();
     let mut remainders = Vec::new();
     for c in 0..n_chan {
@@ -222,7 +249,7 @@ fn main()->Result<(),Box<dyn Error>> {
 
 	let file = FileSink::new(out_fn)?;
 	let conv = F32ToI16Le::new(file,gain);
-	let decim = Decimator::new(conv,decimate);
+	let decim = FractionalDecimator::new(conv,f_out.floor() as usize,(f_sam.floor() as usize*p)/n);
 	let demod = FMDemod::new(decim);
 	chan_out.push(demod);
 
@@ -275,7 +302,6 @@ fn main()->Result<(),Box<dyn Error>> {
 	// ---------------------
 	// 0..p/2       0..p/2
 	// p/2..p       n-p/2..n              p/2 => n-p/2 = j-p+n
-
 
 	let p2n = |j| if j < p/2 { j } else { j + n - p };
 
