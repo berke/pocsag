@@ -179,7 +179,7 @@ where S:Sink<Item=i16> {
 fn main()->Result<(),Box<dyn Error>> {
     let args = App::new("receiver")
 	.arg(Arg::with_name("input").short("i").value_name("PATH").help("IQ file to analyze").required(true))
-	.arg(Arg::with_name("output").short("o").value_name("PATH").help("Base for output paths").required(true))
+	.arg(Arg::with_name("output").short("o").value_name("PATH").help("Output path").required(true).multiple(true))
 	.arg(Arg::with_name("gain").short("g").value_name("FACTOR").help("Gain").default_value("1.0").required(true))
 	.arg(Arg::with_name("f_cap").short("0").value_name("Hz").help("Capture frequency").required(true))
 	.arg(Arg::with_name("f_sam").short("S").value_name("Hz").help("Sample rate").required(true))
@@ -192,11 +192,11 @@ fn main()->Result<(),Box<dyn Error>> {
     let f_sam : f64 = args.value_of("f_sam").unwrap().parse().expect("Invalid sample frequency");
     let gain : f32 = args.value_of("gain").unwrap().parse().expect("Invalid gain");
     let bw : f64 = args.value_of("bw").unwrap().parse().expect("Invalid bandwidth");
+    let out_fns : Vec<&str> = args.values_of("output").unwrap().collect();
     let f_chans : Vec<f64> = args
 	.values_of("f_chan").unwrap()
 	.map(|x| x.parse().expect("Invalid channel frequency"))
 	.collect();
-    let out_fn = args.value_of("output").unwrap();
 
     let n = 8192;
     println!("FFT block size: {}",n);
@@ -242,14 +242,14 @@ fn main()->Result<(),Box<dyn Error>> {
     let mut remainders = Vec::new();
     for c in 0..n_chan {
 	println!("Channel {:2}:",c);
-	let path = format!("{}-{:03}.raw",out_fn,c);
+	let path = out_fns[c];
 	println!("  Output path: {}",path);
 	println!("  Gain: {}",gain);
 
 	//let sink = RealSink::new(&format!("{}-{:03}.raw",out_fn,c),gain,decimate)?;
 	//let sink = RealSink::new(out_fn,gain,decimate)?;
 
-	let file = FileSink::new(out_fn)?;
+	let file = FileSink::new(path)?;
 	let conv = F32ToI16Le::new(file,gain);
 	let decim = FractionalDecimator::new(conv,f_out.floor() as usize,(f_sam.floor() as usize*p)/n);
 	let demod = FMDemod::new(decim);
