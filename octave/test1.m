@@ -2,10 +2,10 @@
 graphics_toolkit("gnuplot");
 
 ## Set sampling rate [Hz]
-f_S=32768;
+f_S=2048000;
 
 ## Set duration of simulated signal [s]
-duration=5.0;
+duration=0.5;
 
 ## Compute the required number of samples
 m=floor(f_S*duration);
@@ -123,5 +123,8 @@ z1y=z1x(n/2+1:n/2+n,1:end) + ...
 ## Reshape the result into a real array
 z1=reshape(real(z1y),[p*n,1]);
 
+## While we are at it, we can decimate
+decim=8;
+
 ## Save as a WAV file, which should have no artefacts
-audiowrite("/tmp/test3.wav",z1,f_S);
+audiowrite("/tmp/test3.wav",z1(1:decim:end),f_S/decim);
