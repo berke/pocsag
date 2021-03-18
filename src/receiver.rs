@@ -73,7 +73,7 @@ impl RealSink {
 	    let y = (x - self.prev).rem_euclid(pi) - pi/2.0;
 	    self.accu += y;
 	    self.prev = x;
-	    if (i + self.index) % self.decimate == 0 {
+	    if (i + 1 + self.index) % self.decimate == 0 {
 		let y = (self.gain * self.accu).max(-32768.0).min(32767.0) as i16;
 		let yb = y.to_le_bytes();
 		self.buf.write(&yb)?;
