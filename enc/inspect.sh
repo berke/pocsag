@@ -18,13 +18,13 @@ while read ts msg0 ; do
     echo "  Seconds: $secs"
     t=$(( secs + T0 ))
 
-    echo -n "  Date: "; date -d @$t
+    echo -n "  Encoded date: "; date -d @$t
 
     echo "  Received: $ts"
     echo -n "  Date: "; date -d @$ts
 
     case $len in
-	37)
+	39)
 	    key=$(echo $msg | base64 -d | dd bs=4 skip=1 count=8 status=none | od -v -An -t x1 | tr -d '\n ')
 	    echo "  Key: $key"
 	    ;;
