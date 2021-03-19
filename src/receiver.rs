@@ -327,18 +327,18 @@ impl<S> FFTChannelizer<S> {
     }
 }
 
+// let fq = |j| {
+//     if j <= n/2 {
+// 	j as f64 * delta_f
+//     } else {
+// 	(n - j) as f64 * delta_f
+//     }
+// };
+
 impl<S> Sink<&[u8]> for FFTChannelizer<S>
 where S:Sink<c32> {
     fn write(&mut self,x:&&[u8]) {
 	let &mut Self{ n,p,delta_f,bw,ref mut channels,.. } = self;
-
-	// let fq = |j| {
-	//     if j <= n/2 {
-	// 	j as f64 * delta_f
-	//     } else {
-	// 	(n - j) as f64 * delta_f
-	//     }
-	// };
 
 	let p2 = p/2;
 	let p4 = p/4;
@@ -432,133 +432,30 @@ fn main()->Result<(),Box<dyn Error>> {
     let delta_f = f_sam/n as f64;
     println!("FFT channel spacing: {} Hz",delta_f);
 
-    let shifts : Vec<isize> = f_chans.iter()
-	.map(|f_chan| {
-	    let shift = (f_chan - f_cap) / delta_f;
-	    if shift < 0.0 {
-		panic!("Channel frequency {} is below capture frequency {}",
-		       f_chan,f_cap);
-	    }
-	    if shift.fract() > 1e-3 {
-		panic!("Channel frequency {} has offset {} which is not a multiple of {}",
-		       f_chan,f_chan - f_cap,delta_f);
-	    }
-	    shift as isize
-	})
-	.collect();
-
-    let n_chan = shifts.len();
-
-    let fq = |j| {
-	if j <= n/2 {
-	    j as f64 * delta_f
-	} else {
-	    (n - j) as f64 * delta_f
-	}
-    };
+    let n_chan = f_chans.len();
 
     let p : usize = args.value_of("p_ifft").unwrap().parse().expect("Invalid IFFT block size");
-    let p2 = p/2;
-    let p4 = p/4;
 
-    // let decimate = 4;
     let mut chan_out = Vec::new();
-    let mut remainders = Vec::new();
     for c in 0..n_chan {
 	println!("Channel {:2}:",c);
 	let path = out_fns[c];
 	println!("  Output path: {}",path);
 	println!("  Gain: {}",gain);
 
-	//let sink = RealSink::new(&format!("{}-{:03}.raw",out_fn,c),gain,decimate)?;
-	//let sink = RealSink::new(out_fn,gain,decimate)?;
-
 	let file = FileSink::new(path)?;
 	let conv = F32ToI16Le::new(file,gain);
 	let decim = FractionalDecimator::new(conv,f_out.floor() as usize,(f_sam.floor() as usize*p)/n);
 	let demod = FMDemod1::new(decim);
-	chan_out.push(demod);
-
-	let mut r = Vec::with_capacity(n);
-	r.resize(p,c32::zero()); // Array1::zeros(n);
-	remainders.push(r);
-
-	let sh = shifts[c];
-	println!("  Shift: {}",sh);
-
-	let mut cnt = 0;
-	for j in 0..n {
-	    if fq(j) <= bw {
-		cnt += 1;
-	    }
-	}
-	println!("  FFT channels used: {}",cnt);
-	// 	let k = (j as isize + sh).rem_euclid(n as isize) as usize;
-	// 	println!("    {:4} {:4} {} {}",j,k,fq(j),fq(k));
-	//     }
-	// }
+	chan_out.push((f_chans[c],demod));
     }
+
+    let mut channelizer = FFTChannelizer::new(f_sam,f_cap,chan_out,bw,n,p);
     
     let mut chunks = ChunkIterator::new(in_fn,n)?;
-    let plan = Plan::new(Operation::Forward,n);
-    let iplan = Plan::new(Operation::Inverse,p);
-    let mut x = Vec::with_capacity(n);
-    x.resize(n,c32::zero());
-    let mut xf = Vec::with_capacity(p);
-    xf.resize(p,c32::zero());
-
-    let n4 = n/4;
-    let n2 = n/2;
-
-    let nbw = (bw / delta_f).ceil() as usize;
 
     while chunks.next()? {
-	for j in 0..n4 {
-	    x[j] = c32::zero();
-	}
-	for j in 0..n2 {
-	    x[n4 + j] = c32::new(chunks.x[2*j] as f32 - 128.0,chunks.x[2*j+1] as f32 - 128.0);
-	}
-	for j in 0..n4 {
-	    x[n4 + n2 + j] = c32::zero();
-	}
-	dft::transform(&mut x,&plan);
-
-	// Mapping
-	// ---------------------
-	// 0..p/2       0..p/2
-	// p/2..p       n-p/2..n              p/2 => n-p/2 = j-p+n
-
-	let p2n = |j| if j < p/2 { j } else { j + n - p };
-
-	for c in 0..n_chan {
-	    let sh = shifts[c];
-
-	    for jp in 0..p {
-		let jn = p2n(jp);
-		if jp < nbw || p-nbw < jp {
-		    let kn = (jn as isize + sh).rem_euclid(n as isize) as usize;
-		    xf[jp] = x[kn];
-		} else {
-		    xf[jp] = c32::zero();
-		}
-	    }
-
-	    dft::transform(&mut xf,&iplan);
-
-	    let rem = &mut remainders[c];
-	    for j in 0..p4 {
-		rem[p4 + j] += xf[j];
-	    }
-	    chan_out[c].write_many(&rem[0..p2]);
-
-	    for j in 0..p4 {
-		rem[j] = xf[p4 + j] + rem[p4 + p2 + j];
-	    }
-	    for j in 0..p4 { // XXX
-		rem[p4 + j] = xf[p2 + j];
-	    }
-	}
+	channelizer.write(&(&chunks.x[0..]));
     }
 
     Ok(())
