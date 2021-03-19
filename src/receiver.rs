@@ -39,6 +39,52 @@ impl ChunkIterator {
     }
 }
 
+trait CallMe<T> {
+    fn call(&mut self,x:T);
+}
+
+struct RefHolder<'a,T,U> where for<'b> U:CallMe<&'b [T]> {
+    ptr:&'a T,
+    cb:U
+}
+
+impl<'a,T,U> CallMe<T> for RefHolder<'a,T,U> where for<'b> U:CallMe<&'b [T]>,T:Copy {
+    fn call(&mut self,x:T) {
+	let xa = [*self.ptr];
+	self.cb.call(&xa);
+	println!("Done");
+    }
+}
+
+trait Sink2<T> {
+    fn write(&mut self,x:&T);
+}
+
+struct Chunkifier<S,T>
+where for<'b> S:Sink2<&'b [T]> {
+    sink:S,
+    m:usize,
+    xs:Vec<T>
+}
+
+impl<S,T> Chunkifier<S,T>
+where for<'b> S:Sink2<&'b [T]> {
+    pub fn new(sink:S,m:usize)->Self {
+	let xs = Vec::with_capacity(m);
+	Self{ sink,xs,m }
+    }
+}
+
+impl<S,T> Sink2<T> for Chunkifier<S,T>
+where for<'b> S:Sink2<&'b [T]>,T:Copy {
+    fn write(&mut self,x:&T) {
+	self.xs.push(*x);
+	if self.xs.len() == self.m {
+	    self.sink.write(&&self.xs[0..self.m]);
+	}
+    }
+}
+
 trait Source {
     type Item;
     fn read(&mut self)->Self::Item;
@@ -76,6 +122,34 @@ where S:Sink {
 	if self.e >= self.q {
 	    self.e -= self.q;
 	    self.sink.write(x);
+	}
+    }
+}
+
+struct Downsampler<S> {
+    sink:S,
+    m:usize,
+    i:usize,
+    z:c32
+}
+
+impl<S> Downsampler<S>
+where S:Sink {
+    fn new(sink:S,m:usize)->Self {
+	Self{ sink,m,i:0,z:c32::zero() }
+    }
+}
+
+impl<S> Sink for Downsampler<S>
+where S:Sink<Item=c32> {
+    type Item = S::Item;
+    fn write(&mut self,x:&Self::Item) {
+	self.z = self.z + *x;
+	self.i += 1;
+	if self.i == self.m {
+	    let y = self.z / c32::from(self.m as f32);
+	    self.sink.write(&y);
+	    self.i = 0;
 	}
     }
 }
@@ -123,6 +197,30 @@ impl Sink for FileSink {
     fn write(&mut self,x:&i16) {
 	let xb = x.to_le_bytes();
 	self.buf.write(&xb).expect("Write error");
+    }
+}
+
+struct FMDemod1<S:Sink> {
+    sink:S,
+    prev:f32
+}
+
+impl<S:Sink> FMDemod1<S> {
+    pub fn new(sink:S)->Self {
+	Self{ sink,prev:0.0 }
+    }
+}
+
+impl<S> Sink for FMDemod1<S>
+where S:Sink<Item=f32> {
+    type Item = c32;
+
+    fn write(&mut self,x:&c32) {
+	let pi = std::f32::consts::PI;
+	let a = x.arg();
+	let y = (self.prev - a).rem_euclid(pi) - pi/2.0;
+	self.prev = a;
+	self.sink.write(&y);
     }
 }
 
@@ -184,12 +282,16 @@ fn main()->Result<(),Box<dyn Error>> {
 	.arg(Arg::with_name("f_cap").short("0").value_name("Hz").help("Capture frequency").required(true))
 	.arg(Arg::with_name("f_sam").short("S").value_name("Hz").help("Sample rate").required(true))
 	.arg(Arg::with_name("f_chan").short("c").value_name("Hz").help("Channel center frequencies").required(true).multiple(true))
+	.arg(Arg::with_name("f_out").short("F").value_name("Hz").help("Output sample rate").required(true).default_value("22050"))
+	.arg(Arg::with_name("n_fft").short("n").value_name("SAMPLES").help("FFT block size").required(true).default_value("8192"))
+	.arg(Arg::with_name("p_ifft").short("p").value_name("SAMPLES").help("IFFT block size").required(true).default_value("512"))
 	.arg(Arg::with_name("bw").short("w").value_name("Hz").help("Bandwidth").default_value("27e3").required(true).multiple(true))
 	.get_matches();
 
     let in_fn = args.value_of("input").unwrap();
     let f_cap : f64 = args.value_of("f_cap").unwrap().parse().expect("Invalid capture frequency");
-    let f_sam : f64 = args.value_of("f_sam").unwrap().parse().expect("Invalid sample frequency");
+    let f_sam : f64 = args.value_of("f_sam").unwrap().parse().expect("Invalid sample rate");
+    let f_out : f64 = args.value_of("f_out").unwrap().parse().expect("Invalid output sample rate");
     let gain : f32 = args.value_of("gain").unwrap().parse().expect("Invalid gain");
     let bw : f64 = args.value_of("bw").unwrap().parse().expect("Invalid bandwidth");
     let out_fns : Vec<&str> = args.values_of("output").unwrap().collect();
@@ -198,7 +300,7 @@ fn main()->Result<(),Box<dyn Error>> {
 	.map(|x| x.parse().expect("Invalid channel frequency"))
 	.collect();
 
-    let n = 8192;
+    let n : usize = args.value_of("n_fft").unwrap().parse().expect("Invalid FFT block size");
     println!("FFT block size: {}",n);
 
     let deviation = 9e3;
@@ -232,11 +334,10 @@ fn main()->Result<(),Box<dyn Error>> {
 	}
     };
 
-    let p = 512;
+    let p : usize = args.value_of("p_ifft").unwrap().parse().expect("Invalid IFFT block size");
     let p2 = p/2;
     let p4 = p/4;
 
-    let f_out : f64 = 22015.0;
     // let decimate = 4;
     let mut chan_out = Vec::new();
     let mut remainders = Vec::new();
@@ -252,7 +353,7 @@ fn main()->Result<(),Box<dyn Error>> {
 	let file = FileSink::new(path)?;
 	let conv = F32ToI16Le::new(file,gain);
 	let decim = FractionalDecimator::new(conv,f_out.floor() as usize,(f_sam.floor() as usize*p)/n);
-	let demod = FMDemod::new(decim);
+	let demod = FMDemod1::new(decim);
 	chan_out.push(demod);
 
 	let mut r = Vec::with_capacity(n);
