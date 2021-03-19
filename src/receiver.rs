@@ -52,51 +52,52 @@ impl ChunkIterator {
     }
 }
 
-trait CallMe<T> {
-    fn call(&mut self,x:T);
-}
+// trait CallMe<T> {
+//     fn call(&mut self,x:T);
+// }
 
-struct RefHolder<'a,T,U> where for<'b> U:CallMe<&'b [T]> {
-    ptr:&'a T,
-    cb:U
-}
+// struct RefHolder<'a,T,U> where for<'b> U:CallMe<&'b [T]> {
+//     ptr:&'a T,
+//     cb:U
+// }
 
-impl<'a,T,U> CallMe<T> for RefHolder<'a,T,U> where for<'b> U:CallMe<&'b [T]>,T:Copy {
-    fn call(&mut self,x:T) {
-	let xa = [*self.ptr];
-	self.cb.call(&xa);
-	println!("Done");
-    }
-}
+// impl<'a,T,U> CallMe<T> for RefHolder<'a,T,U> where for<'b> U:CallMe<&'b [T]>,T:Copy {
+//     fn call(&mut self,x:T) {
+// 	let xa = [*self.ptr];
+// 	self.cb.call(&xa);
+// 	println!("Done");
+//     }
+// }
 
-trait Sink2<T> {
-    fn write(&mut self,x:&T);
-}
+// trait Sink2<T> {
+//     fn write(&mut self,x:&T);
+// }
 
-struct Chunkifier<S,T>
-where for<'b> S:Sink2<&'b [T]> {
-    sink:S,
-    m:usize,
-    xs:Vec<T>
-}
+// struct Chunkifier<S,T>
+// where for<'b> S:Sink2<&'b [T]> {
+//     sink:S,
+//     m:usize,
+//     xs:Vec<T>
+// }
 
-impl<S,T> Chunkifier<S,T>
-where for<'b> S:Sink2<&'b [T]> {
-    pub fn new(sink:S,m:usize)->Self {
-	let xs = Vec::with_capacity(m);
-	Self{ sink,xs,m }
-    }
-}
+// impl<S,T> Chunkifier<S,T>
+// where for<'b> S:Sink2<&'b [T]> {
+//     pub fn new(sink:S,m:usize)->Self {
+// 	let xs = Vec::with_capacity(m);
+// 	Self{ sink,xs,m }
+//     }
+// }
 
-impl<S,T> Sink2<T> for Chunkifier<S,T>
-where for<'b> S:Sink2<&'b [T]>,T:Copy {
-    fn write(&mut self,x:&T) {
-	self.xs.push(*x);
-	if self.xs.len() == self.m {
-	    self.sink.write(&&self.xs[0..self.m]);
-	}
-    }
-}
+// impl<S,T> Sink2<T> for Chunkifier<S,T>
+// where for<'b> S:Sink2<&'b [T]>,T:Copy {
+//     fn write(&mut self,x:&T) {
+// 	self.xs.push(*x);
+// 	if self.xs.len() == self.m {
+// 	    self.sink.write(&&self.xs[0..self.m]);
+// 	    self.xs.clear();
+// 	}
+//     }
+// }
 
 struct FractionalDecimator<S> {
     sink:S,
@@ -105,8 +106,7 @@ struct FractionalDecimator<S> {
     e:usize
 }
 
-impl <S> FractionalDecimator<S>
-    {
+impl <S> FractionalDecimator<S> {
     fn new(sink:S,p:usize,q:usize)->Self {
 	Self{ sink,p,q,e:0 }
     }
@@ -255,6 +255,143 @@ where S:Sink<i16> {
     fn write(&mut self,x:&f32) {
 	let y = (self.gain * x).max(-32768.0).min(32767.0).floor() as i16;
 	self.sink.write(&y);
+    }
+}
+
+struct FFTChannel<S> {
+    shift:isize,
+    remainder:Vec<c32>,
+    sink:S
+}
+
+struct FFTChannelizer<S> {
+    plan:Plan<f32>,
+    iplan:Plan<f32>,
+    x:Vec<c32>,
+    xf:Vec<c32>,
+    channels:Vec<FFTChannel<S>>,
+    n:usize,
+    p:usize,
+    delta_f:f64,
+    bw:f64
+}
+
+impl<S> FFTChannelizer<S> {
+    pub fn new(f_sam:f64,f_cap:f64,chans:Vec<(f64,S)>,bw:f64,
+	       n:usize,
+	       p:usize)->Self {
+	let plan = Plan::new(Operation::Forward,n);
+	let iplan = Plan::new(Operation::Inverse,p);
+	let mut x = Vec::with_capacity(n);
+	x.resize(n,c32::zero());
+	let mut xf = Vec::with_capacity(p);
+	xf.resize(p,c32::zero());
+
+	let delta_f = f_sam/n as f64;
+
+	let channels : Vec<FFTChannel<S>> = chans
+	    .into_iter()
+	    .map(|(f_chan,sink)| {
+		let shift = (f_chan - f_cap) / delta_f;
+		if shift < 0.0 {
+		    panic!("Channel frequency {} is below capture frequency {}",
+			   f_chan,f_cap);
+		}
+		if shift.fract() > 1e-3 {
+		    panic!("Channel frequency {} has offset {} which is not a multiple of {}",
+			   f_chan,f_chan - f_cap,delta_f);
+		}
+		let shift = shift as isize;
+		let mut remainder = Vec::with_capacity(n);
+		remainder.resize(p,c32::zero());
+
+		FFTChannel {
+		    shift,
+		    remainder,
+		    sink
+		}
+	    })
+	    .collect();
+
+	Self{
+	    plan,
+	    iplan,
+	    x,
+	    xf,
+	    channels,
+	    n,
+	    p,
+	    delta_f,
+	    bw
+	}
+    }
+}
+
+impl<S> Sink<&[u8]> for FFTChannelizer<S>
+where S:Sink<c32> {
+    fn write(&mut self,x:&&[u8]) {
+	let &mut Self{ n,p,delta_f,bw,ref mut channels,.. } = self;
+
+	// let fq = |j| {
+	//     if j <= n/2 {
+	// 	j as f64 * delta_f
+	//     } else {
+	// 	(n - j) as f64 * delta_f
+	//     }
+	// };
+
+	let p2 = p/2;
+	let p4 = p/4;
+	let n4 = n/4;
+	let n2 = n/2;
+	let nbw = (bw / delta_f).ceil() as usize;
+
+	let xp = &mut self.x;
+
+	for j in 0..n4 {
+	    xp[j] = c32::zero();
+	}
+	for j in 0..n2 {
+	    xp[n4 + j] = c32::new(x[2*j] as f32 - 128.0,x[2*j+1] as f32 - 128.0);
+	}
+	for j in 0..n4 {
+	    xp[n4 + n2 + j] = c32::zero();
+	}
+	dft::transform(xp,&self.plan);
+
+    	// Mapping
+    	// ---------------------
+    	// 0..p/2       0..p/2
+    	// p/2..p       n-p/2..n              p/2 => n-p/2 = j-p+n
+
+    	let p2n = |j| if j < p/2 { j } else { j + n - p };
+
+	let xf = &mut self.xf;
+    	for &mut FFTChannel{ shift,ref mut remainder,ref mut sink } in channels.iter_mut() {
+    	    for jp in 0..p {
+    	    	let jn = p2n(jp);
+    	    	if jp < nbw || p-nbw < jp {
+    	    	    let kn = (jn as isize + shift).rem_euclid(n as isize) as usize;
+    	    	    xf[jp] = xp[kn];
+    	    	} else {
+    	    	    xf[jp] = c32::zero();
+    	    	}
+    	    }
+
+    	    dft::transform(xf,&self.iplan);
+
+    	    for j in 0..p4 {
+    	    	remainder[p4 + j] += xf[j];
+    	    }
+    	    sink.write_many(&remainder[0..p2]);
+
+    	    for j in 0..p4 {
+    	    	remainder[j] = xf[p4 + j] + remainder[p4 + p2 + j];
+    	    }
+    	    for j in 0..p4 { // XXX
+    	    	remainder[p4 + j] = xf[p2 + j];
+    	    }
+    	}
     }
 }
 
