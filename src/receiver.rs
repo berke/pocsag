@@ -1,10 +1,13 @@
+mod fft_interface;
+
 use std::fs::File;
 use std::io::{Read,BufReader,Write,BufWriter};
 use std::path::Path;
 use std::error::Error;
 use clap::{Arg,App};
-use dft::{Operation,Plan,c32};
 use num_traits::identities::Zero;
+
+use fft_interface::c32;
 
 trait Source<T> {
     fn read(&mut self)->T;
@@ -262,10 +265,12 @@ struct FFTChannel<S> {
 }
 
 struct FFTChannelizer<S> {
-    plan:Plan<f32>,
-    iplan:Plan<f32>,
+    plan:fft_interface::Plan,
+    iplan:fft_interface::Plan,
     x:Vec<c32>,
+    fx:Vec<c32>,
     xf:Vec<c32>,
+    ixf:Vec<c32>,
     channels:Vec<FFTChannel<S>>,
     n:usize,
     p:usize,
@@ -273,16 +278,22 @@ struct FFTChannelizer<S> {
     bw:f64
 }
 
+fn c32_zeros(n:usize)->Vec<c32> {
+    let mut x = Vec::with_capacity(n);
+    x.resize(n,c32::zero());
+    x
+}
+
 impl<S> FFTChannelizer<S> {
     pub fn new(f_sam:f64,f_cap:f64,chans:Vec<(f64,S)>,bw:f64,
 	       n:usize,
 	       p:usize)->Self {
-	let plan = Plan::new(Operation::Forward,n);
-	let iplan = Plan::new(Operation::Inverse,p);
-	let mut x = Vec::with_capacity(n);
-	x.resize(n,c32::zero());
-	let mut xf = Vec::with_capacity(p);
-	xf.resize(p,c32::zero());
+	let plan = fft_interface::make_plan(true,n);
+	let iplan = fft_interface::make_plan(false,p);
+	let x = c32_zeros(n);
+	let fx = c32_zeros(n);
+	let xf = c32_zeros(p);
+	let ixf = c32_zeros(p);
 
 	let delta_f = f_sam/n as f64;
 
@@ -299,8 +310,7 @@ impl<S> FFTChannelizer<S> {
 			   f_chan,f_chan - f_cap,delta_f);
 		}
 		let shift = shift as isize;
-		let mut remainder = Vec::with_capacity(n);
-		remainder.resize(p,c32::zero());
+		let remainder = c32_zeros(n);
 
 		FFTChannel {
 		    shift,
@@ -314,7 +324,9 @@ impl<S> FFTChannelizer<S> {
 	    plan,
 	    iplan,
 	    x,
+	    fx,
 	    xf,
+	    ixf,
 	    channels,
 	    n,
 	    p,
@@ -344,6 +356,7 @@ where S:Sink<c32> {
 	let nbw = (bw / delta_f).ceil() as usize;
 
 	let xp = &mut self.x;
+	let fxp = &mut self.fx;
 
 	for j in 0..n4 {
 	    xp[j] = c32::zero();
@@ -354,7 +367,7 @@ where S:Sink<c32> {
 	for j in 0..n4 {
 	    xp[n4 + n2 + j] = c32::zero();
 	}
-	dft::transform(xp,&self.plan);
+	fft_interface::transform(xp,fxp,&self.plan);
 
     	// Mapping
     	// ---------------------
@@ -364,29 +377,30 @@ where S:Sink<c32> {
     	let p2n = |j| if j < p/2 { j } else { j + n - p };
 
 	let xf = &mut self.xf;
+	let ixf = &mut self.ixf;
     	for &mut FFTChannel{ shift,ref mut remainder,ref mut sink } in channels.iter_mut() {
     	    for jp in 0..p {
     	    	let jn = p2n(jp);
     	    	if jp < nbw || p-nbw < jp {
     	    	    let kn = (jn as isize + shift).rem_euclid(n as isize) as usize;
-    	    	    xf[jp] = xp[kn];
+    	    	    xf[jp] = fxp[kn];
     	    	} else {
     	    	    xf[jp] = c32::zero();
     	    	}
     	    }
 
-    	    dft::transform(xf,&self.iplan);
+    	    fft_interface::transform(xf,ixf,&self.iplan);
 
     	    for j in 0..p4 {
-    	    	remainder[p4 + j] += xf[j];
+    	    	remainder[p4 + j] += ixf[j];
     	    }
     	    sink.write_many(&remainder[0..p2]);
 
     	    for j in 0..p4 {
-    	    	remainder[j] = xf[p4 + j] + remainder[p4 + p2 + j];
+    	    	remainder[j] = ixf[p4 + j] + remainder[p4 + p2 + j];
     	    }
     	    for j in 0..p4 { // XXX
-    	    	remainder[p4 + j] = xf[p2 + j];
+    	    	remainder[p4 + j] = ixf[p2 + j];
     	    }
     	}
     }
@@ -432,6 +446,8 @@ fn main()->Result<(),Box<dyn Error>> {
 	.arg(Arg::with_name("p_ifft").short("p").value_name("SAMPLES").help("IFFT block size").required(true).default_value("512"))
 	.arg(Arg::with_name("bw").short("w").value_name("Hz").help("Bandwidth").default_value("27e3").required(true).multiple(true))
 	.get_matches();
+
+    fft_interface::init();
 
     let in_fn = args.value_of("input").unwrap();
     let f_cap : f64 = args.value_of("f_cap").unwrap().parse().expect("Invalid capture frequency");

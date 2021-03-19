@@ -12,12 +12,16 @@ dft = { version = "^0.5" }
 # log = { version = "^0.4" }
 # ndarray-linalg = { version = "^0.12" }
 # ndarray = { version = "^0.13" }
-# num-complex = { version = "^0.1" }
+num-complex = { version = "^0.1" }
 num-traits = { version = "^0.2" }
 # rand = { version = "^0.5" }
 # rayon = { version = "^1.5" }
 # simple_logger = { version = "^1.10" }
 # wav = { version = "^0.5" }
+libc = "^0.2"
+# [dependencies.num-complex]
+# version = "0.1.35"
+# default-features = false
 
 [[bin]]
 name = "test_bch"
@@ -30,3 +34,7 @@ path = "src/test_bch.rs"
 [[bin]]
 name = "receiver"
 path = "src/receiver.rs"
+
+[build-dependencies]
+pkg-config = "0.3.15"
+cc = "1.0"
