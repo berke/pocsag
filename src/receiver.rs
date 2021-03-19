@@ -6,6 +6,19 @@ use clap::{Arg,App};
 use dft::{Operation,Plan,c32};
 use num_traits::identities::Zero;
 
+trait Source<T> {
+    fn read(&mut self)->T;
+}
+
+trait Sink<T> {
+    fn write(&mut self,x:&T);
+    fn write_many(&mut self,xs:&[T]) {
+	for x in xs.iter() {
+	    self.write(x);
+	}
+    }
+}
+
 fn err<T>(u:&str)->Result<T,Box<dyn Error>> {
     Err(Box::new(std::io::Error::new(std::io::ErrorKind::Other,u)))
 }
@@ -85,21 +98,6 @@ where for<'b> S:Sink2<&'b [T]>,T:Copy {
     }
 }
 
-trait Source {
-    type Item;
-    fn read(&mut self)->Self::Item;
-}
-
-trait Sink {
-    type Item;
-    fn write(&mut self,x:&Self::Item);
-    fn write_many(&mut self,xs:&[Self::Item]) {
-	for x in xs.iter() {
-	    self.write(x);
-	}
-    }
-}
-
 struct FractionalDecimator<S> {
     sink:S,
     p:usize,
@@ -108,16 +106,15 @@ struct FractionalDecimator<S> {
 }
 
 impl <S> FractionalDecimator<S>
-where S:Sink {
+    {
     fn new(sink:S,p:usize,q:usize)->Self {
 	Self{ sink,p,q,e:0 }
     }
 }
 
-impl<S> Sink for FractionalDecimator<S>
-where S:Sink {
-    type Item = S::Item;
-    fn write(&mut self,x:&Self::Item) {
+impl<S,T> Sink<T> for FractionalDecimator<S>
+where S:Sink<T> {
+    fn write(&mut self,x:&T) {
 	self.e += self.p;
 	if self.e >= self.q {
 	    self.e -= self.q;
@@ -134,16 +131,15 @@ struct Downsampler<S> {
 }
 
 impl<S> Downsampler<S>
-where S:Sink {
+where S:Sink<c32> {
     fn new(sink:S,m:usize)->Self {
 	Self{ sink,m,i:0,z:c32::zero() }
     }
 }
 
-impl<S> Sink for Downsampler<S>
-where S:Sink<Item=c32> {
-    type Item = S::Item;
-    fn write(&mut self,x:&Self::Item) {
+impl<S> Sink<c32> for Downsampler<S>
+where S:Sink<c32> {
+    fn write(&mut self,x:&c32) {
 	self.z = self.z + *x;
 	self.i += 1;
 	if self.i == self.m {
@@ -160,17 +156,15 @@ struct Decimator<S> {
     i:usize
 }
 
-impl<S> Decimator<S>
-where S:Sink {
+impl<S> Decimator<S> {
     fn new(sink:S,m:usize)->Self {
 	Self{ sink,m,i:0 }
     }
 }
 
-impl<S> Sink for Decimator<S>
-where S:Sink {
-    type Item = S::Item;
-    fn write(&mut self,x:&Self::Item) {
+impl<S,T> Sink<T> for Decimator<S>
+where S:Sink<T> {
+    fn write(&mut self,x:&T) {
 	self.i += 1;
 	if self.i == self.m {
 	    self.i = 0;
@@ -191,30 +185,26 @@ impl FileSink {
     }
 }
 
-impl Sink for FileSink {
-    type Item = i16;
-
+impl Sink<i16> for FileSink {
     fn write(&mut self,x:&i16) {
 	let xb = x.to_le_bytes();
 	self.buf.write(&xb).expect("Write error");
     }
 }
 
-struct FMDemod1<S:Sink> {
+struct FMDemod1<S> {
     sink:S,
     prev:f32
 }
 
-impl<S:Sink> FMDemod1<S> {
+impl<S> FMDemod1<S> where S:Sink<f32> {
     pub fn new(sink:S)->Self {
 	Self{ sink,prev:0.0 }
     }
 }
 
-impl<S> Sink for FMDemod1<S>
-where S:Sink<Item=f32> {
-    type Item = c32;
-
+impl<S> Sink<c32> for FMDemod1<S>
+where S:Sink<f32> {
     fn write(&mut self,x:&c32) {
 	let pi = std::f32::consts::PI;
 	let a = x.arg();
@@ -224,21 +214,19 @@ where S:Sink<Item=f32> {
     }
 }
 
-struct FMDemod<S:Sink> {
+struct FMDemod<S> {
     sink:S,
     prev:c32
 }
 
-impl<S:Sink> FMDemod<S> {
+impl<S> FMDemod<S> where S:Sink<f32> {
     pub fn new(sink:S)->Self {
 	Self{ sink,prev:c32::zero() }
     }
 }
 
-impl<S> Sink for FMDemod<S>
-where S:Sink<Item=f32> {
-    type Item = c32;
-
+impl<S> Sink<c32> for FMDemod<S>
+where S:Sink<f32> {
     // Op /\ pq
     // (ax+by)/\(cx+dy) = adz-bcz
     fn write(&mut self,x:&c32) {
@@ -250,22 +238,20 @@ where S:Sink<Item=f32> {
     }
 }
 
-struct F32ToI16Le<S:Sink> {
+struct F32ToI16Le<S> {
     sink:S,
     gain:f32
 }
 
 impl<S> F32ToI16Le<S>
-where S:Sink<Item=i16> {
+where S:Sink<i16> {
     pub fn new(sink:S,gain:f32)->Self {
 	Self{ sink,gain }
     }
 }
 
-impl<S> Sink for F32ToI16Le<S>
-where S:Sink<Item=i16> {
-    type Item = f32;
-
+impl<S> Sink<f32> for F32ToI16Le<S>
+where S:Sink<i16> {
     fn write(&mut self,x:&f32) {
 	let y = (self.gain * x).max(-32768.0).min(32767.0).floor() as i16;
 	self.sink.write(&y);
