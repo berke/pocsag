@@ -35,6 +35,9 @@ path = "src/test_bch.rs"
 name = "receiver"
 path = "src/receiver.rs"
 
-[build-dependencies]
-pkg-config = "0.3.15"
-cc = "1.0"
+# [build-dependencies]
+# pkg-config = "0.3.15"
+# cc = "1.0"
+
+# RUSTFLAGS="-C target-cpu=native"
+# RUSTFLAGS="-C target-feature=neon,armv7e-m -L $HOME/compile/Ne10/build/modules"
