@@ -52,52 +52,48 @@ impl ChunkIterator {
     }
 }
 
-// trait CallMe<T> {
-//     fn call(&mut self,x:T);
-// }
+struct Chunkifier<S,T>
+where for<'b> S:Sink<&'b [T]> {
+    sink:S,
+    m:usize,
+    xs:Vec<T>
+}
 
-// struct RefHolder<'a,T,U> where for<'b> U:CallMe<&'b [T]> {
-//     ptr:&'a T,
-//     cb:U
-// }
+impl<S,T> Chunkifier<S,T>
+where for<'b> S:Sink<&'b [T]> {
+    pub fn new(m:usize,sink:S)->Self {
+	let xs = Vec::with_capacity(m);
+	Self{ sink,xs,m }
+    }
+}
 
-// impl<'a,T,U> CallMe<T> for RefHolder<'a,T,U> where for<'b> U:CallMe<&'b [T]>,T:Copy {
-//     fn call(&mut self,x:T) {
-// 	let xa = [*self.ptr];
-// 	self.cb.call(&xa);
-// 	println!("Done");
-//     }
-// }
+impl<S,T> Sink<T> for Chunkifier<S,T>
+where for<'b> S:Sink<&'b [T]>,T:Copy {
+    fn write(&mut self,x:&T) {
+	self.xs.push(*x);
+	if self.xs.len() == self.m {
+	    self.sink.write(&&self.xs[0..self.m]);
+	    self.xs.clear();
+	}
+    }
+}
 
-// trait Sink2<T> {
-//     fn write(&mut self,x:&T);
-// }
+struct Unchunkifier<S> {
+    sink:S
+}
 
-// struct Chunkifier<S,T>
-// where for<'b> S:Sink2<&'b [T]> {
-//     sink:S,
-//     m:usize,
-//     xs:Vec<T>
-// }
+impl<S> Unchunkifier<S> {
+    pub fn new(sink:S)->Self {
+	Self{ sink }
+    }
+}
 
-// impl<S,T> Chunkifier<S,T>
-// where for<'b> S:Sink2<&'b [T]> {
-//     pub fn new(sink:S,m:usize)->Self {
-// 	let xs = Vec::with_capacity(m);
-// 	Self{ sink,xs,m }
-//     }
-// }
-
-// impl<S,T> Sink2<T> for Chunkifier<S,T>
-// where for<'b> S:Sink2<&'b [T]>,T:Copy {
-//     fn write(&mut self,x:&T) {
-// 	self.xs.push(*x);
-// 	if self.xs.len() == self.m {
-// 	    self.sink.write(&&self.xs[0..self.m]);
-// 	    self.xs.clear();
-// 	}
-//     }
-// }
+impl<S,T> Sink<&[T]> for Unchunkifier<S>
+where S:Sink<T>,T:Copy {
+    fn write(&mut self,xs:&&[T]) {
+	self.sink.write_many(*xs);
+    }
+}
 
 struct FractionalDecimator<S> {
     sink:S,
@@ -132,7 +128,7 @@ struct Downsampler<S> {
 
 impl<S> Downsampler<S>
 where S:Sink<c32> {
-    fn new(sink:S,m:usize)->Self {
+    fn new(m:usize,sink:S)->Self {
 	Self{ sink,m,i:0,z:c32::zero() }
     }
 }
@@ -145,6 +141,7 @@ where S:Sink<c32> {
 	if self.i == self.m {
 	    let y = self.z / c32::from(self.m as f32);
 	    self.sink.write(&y);
+	    self.z = c32::zero();
 	    self.i = 0;
 	}
     }
@@ -335,9 +332,9 @@ impl<S> FFTChannelizer<S> {
 //     }
 // };
 
-impl<S> Sink<&[u8]> for FFTChannelizer<S>
+impl<S> Sink<&[c32]> for FFTChannelizer<S>
 where S:Sink<c32> {
-    fn write(&mut self,x:&&[u8]) {
+    fn write(&mut self,x:&&[c32]) {
 	let &mut Self{ n,p,delta_f,bw,ref mut channels,.. } = self;
 
 	let p2 = p/2;
@@ -352,7 +349,7 @@ where S:Sink<c32> {
 	    xp[j] = c32::zero();
 	}
 	for j in 0..n2 {
-	    xp[n4 + j] = c32::new(x[2*j] as f32 - 128.0,x[2*j+1] as f32 - 128.0);
+	    xp[n4 + j] = x[j];
 	}
 	for j in 0..n4 {
 	    xp[n4 + n2 + j] = c32::zero();
@@ -395,6 +392,30 @@ where S:Sink<c32> {
     }
 }
 
+struct IQToComplex<S> {
+    sink:S,
+    x:Vec<c32>
+}
+
+impl<S> IQToComplex<S> {
+    pub fn new(m:usize,sink:S)->Self {
+	let mut x = Vec::with_capacity(m);
+	x.resize(m,c32::zero());
+	Self{ sink,x }
+    }
+}
+
+impl<S> Sink<&[u8]> for IQToComplex<S>
+where for<'a> S:Sink<&'a [c32]> {
+    fn write(&mut self,u:&&[u8]) {
+	let m = self.x.len();
+	for i in 0..m {
+	    self.x[i] = c32::new(u[2*i] as f32 - 128.0,u[2*i+1] as f32 - 128.0);
+	}
+	self.sink.write(&&self.x[0..]);
+    }
+}
+
 // 466.025e6 466.050e6 466.075e6 466.175e6 466.20625e6 466.23125e6
 
 fn main()->Result<(),Box<dyn Error>> {
@@ -402,6 +423,7 @@ fn main()->Result<(),Box<dyn Error>> {
 	.arg(Arg::with_name("input").short("i").value_name("PATH").help("IQ file to analyze").required(true))
 	.arg(Arg::with_name("output").short("o").value_name("PATH").help("Output path").required(true).multiple(true))
 	.arg(Arg::with_name("gain").short("g").value_name("FACTOR").help("Gain").default_value("1.0").required(true))
+	.arg(Arg::with_name("downsampling").short("d").value_name("FACTOR").help("Downsampling factor").default_value("1").required(true))
 	.arg(Arg::with_name("f_cap").short("0").value_name("Hz").help("Capture frequency").required(true))
 	.arg(Arg::with_name("f_sam").short("S").value_name("Hz").help("Sample rate").required(true))
 	.arg(Arg::with_name("f_chan").short("c").value_name("Hz").help("Channel center frequencies").required(true).multiple(true))
@@ -413,15 +435,18 @@ fn main()->Result<(),Box<dyn Error>> {
 
     let in_fn = args.value_of("input").unwrap();
     let f_cap : f64 = args.value_of("f_cap").unwrap().parse().expect("Invalid capture frequency");
-    let f_sam : f64 = args.value_of("f_sam").unwrap().parse().expect("Invalid sample rate");
+    let f_sam0 : f64 = args.value_of("f_sam").unwrap().parse().expect("Invalid sample rate");
     let f_out : f64 = args.value_of("f_out").unwrap().parse().expect("Invalid output sample rate");
     let gain : f32 = args.value_of("gain").unwrap().parse().expect("Invalid gain");
     let bw : f64 = args.value_of("bw").unwrap().parse().expect("Invalid bandwidth");
+    let d : usize = args.value_of("downsampling").unwrap().parse().expect("Invalid downsampling value");
     let out_fns : Vec<&str> = args.values_of("output").unwrap().collect();
     let f_chans : Vec<f64> = args
 	.values_of("f_chan").unwrap()
 	.map(|x| x.parse().expect("Invalid channel frequency"))
 	.collect();
+
+    let f_sam = f_sam0 / d as f64;
 
     let n : usize = args.value_of("n_fft").unwrap().parse().expect("Invalid FFT block size");
     println!("FFT block size: {}",n);
@@ -450,12 +475,20 @@ fn main()->Result<(),Box<dyn Error>> {
 	chan_out.push((f_chans[c],demod));
     }
 
-    let mut channelizer = FFTChannelizer::new(f_sam,f_cap,chan_out,bw,n,p);
+    let channelizer = FFTChannelizer::new(f_sam,f_cap,chan_out,bw,n,p);
     
+    let chunk = Chunkifier::new(n/2,channelizer);
+
+    let dsam = Downsampler::new(d,chunk);
+    
+    let uchunk = Unchunkifier::new(dsam);
+
+    let mut iqtocplx = IQToComplex::new(n/2,uchunk);
+
     let mut chunks = ChunkIterator::new(in_fn,n)?;
 
     while chunks.next()? {
-	channelizer.write(&(&chunks.x[0..]));
+    	iqtocplx.write(&(&chunks.x[0..]));
     }
 
     Ok(())
