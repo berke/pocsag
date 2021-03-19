@@ -471,7 +471,7 @@ fn main()->Result<(),Box<dyn Error>> {
 	let file = FileSink::new(path)?;
 	let conv = F32ToI16Le::new(file,gain);
 	let decim = FractionalDecimator::new(conv,f_out.floor() as usize,(f_sam.floor() as usize*p)/n);
-	let demod = FMDemod1::new(decim);
+	let demod = FMDemod::new(decim);
 	chan_out.push((f_chans[c],demod));
     }
 
